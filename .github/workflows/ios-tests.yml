@@ -1,0 +1,111 @@
+name: iOS Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  unit-tests:
+    name: Unit Tests
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_15.4.app
+
+      - name: Show build environment
+        run: |
+          xcodebuild -version
+          swift --version
+          xcrun simctl list devices available | grep "iPhone 15"
+
+      - name: Run unit tests
+        run: |
+          xcodebuild test \
+            -scheme AuthTestSuite \
+            -destination 'platform=iOS Simulator,name=iPhone 15,OS=17.5' \
+            -only-testing:AuthClientTests \
+            -resultBundlePath TestResults.xcresult \
+            -enableCodeCoverage YES \
+            | xcpretty --color
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-test-results
+          path: TestResults.xcresult
+          retention-days: 7
+
+  ui-tests:
+    name: UI Tests
+    runs-on: macos-14
+    needs: unit-tests
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_15.4.app
+
+      - name: Boot simulator
+        run: |
+          DEVICE_UDID=$(xcrun simctl list devices available | grep "iPhone 15 (" | head -1 | grep -oE '\(.*\)' | tr -d '()')
+          xcrun simctl boot "$DEVICE_UDID" || true
+          echo "DEVICE_UDID=$DEVICE_UDID" >> $GITHUB_ENV
+
+      - name: Run UI tests
+        run: |
+          xcodebuild test \
+            -scheme AuthTestSuite \
+            -destination 'platform=iOS Simulator,name=iPhone 15,OS=17.5' \
+            -only-testing:UITests \
+            -resultBundlePath UITestResults.xcresult \
+            | xcpretty --color
+
+      - name: Upload UI test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-test-results
+          path: UITestResults.xcresult
+          retention-days: 7
+
+  coverage:
+    name: Coverage Report
+    runs-on: macos-14
+    needs: unit-tests
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_15.4.app
+
+      - name: Run tests with coverage
+        run: |
+          xcodebuild test \
+            -scheme AuthTestSuite \
+            -destination 'platform=iOS Simulator,name=iPhone 15,OS=17.5' \
+            -only-testing:AuthClientTests \
+            -enableCodeCoverage YES \
+            -resultBundlePath CoverageResults.xcresult \
+            | xcpretty
+
+      - name: Extract coverage summary
+        run: |
+          xcrun xccov view --report --json CoverageResults.xcresult > coverage.json
+          cat coverage.json | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          targets = data.get('targets', [])
+          for t in targets:
+              print(f\"{t['name']}: {t['lineCoverage']*100:.1f}%\")
+          "
